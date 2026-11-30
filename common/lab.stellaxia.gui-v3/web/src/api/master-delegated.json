@@ -93,6 +93,20 @@
     "node.read"
    ]
   },
+  "terra.master.derra.placements.post": {
+   "method": "POST",
+   "path": "/api/v1/derra/placements",
+   "permissions": [
+    "derra.run"
+   ]
+  },
+  "terra.master.derra.pool.get": {
+   "method": "GET",
+   "path": "/api/v1/derra/pool",
+   "permissions": [
+    "node.read"
+   ]
+  },
   "terra.master.events.get": {
    "method": "GET",
    "path": "/api/v1/events",

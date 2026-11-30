@@ -53,6 +53,48 @@
     "node.config"
    ]
   },
+  "terra.daemon.derra.offers.by-offer-id.delete": {
+   "tier": "T3",
+   "impact": "node",
+   "inputs": [
+    "offer_id",
+    "grace_seconds"
+   ],
+   "permissions": [
+    "node.config"
+   ]
+  },
+  "terra.daemon.derra.offers.by-offer-id.patch": {
+   "tier": "T3",
+   "impact": "node",
+   "inputs": [
+    "offer_id",
+    "display_name",
+    "access",
+    "limit",
+    "approval",
+    "enforcement"
+   ],
+   "permissions": [
+    "node.config"
+   ]
+  },
+  "terra.daemon.derra.offers.post": {
+   "tier": "T3",
+   "impact": "node",
+   "inputs": [
+    "kind",
+    "display_name",
+    "resource",
+    "access",
+    "limit",
+    "approval",
+    "enforcement"
+   ],
+   "permissions": [
+    "node.config"
+   ]
+  },
   "terra.daemon.enrollment.code.post": {
    "tier": "T3",
    "impact": "trust",
@@ -356,6 +398,16 @@
     "node.control"
    ],
    "confirm": true
+  },
+  "terra.daemon.ssh.sessions.post": {
+   "tier": "T3",
+   "impact": "node",
+   "inputs": [
+    "target_node_id"
+   ],
+   "permissions": [
+    "process.execute"
+   ]
   },
   "terra.daemon.svi.declarations.apply.post": {
    "tier": "T3",
