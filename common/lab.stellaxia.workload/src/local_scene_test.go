@@ -102,6 +102,13 @@ func TestDelegatedStartRefusesDriftedExecutable(t *testing.T) {
 	if _, err := s.startAs(context.Background(), "local.drift", appCaller); err != nil {
 		t.Fatalf("delegated start without drift = %v", err)
 	}
+	// A restart is T1: an app may restart an unchanged program.
+	if _, err := s.restartAs(context.Background(), "local.drift", time.Second, appCaller); err != nil {
+		t.Fatalf("delegated restart without drift = %v", err)
+	}
+	if mustGet(t, s, "local.drift").Status != StatusRunning {
+		t.Fatal("delegated restart did not leave the program running")
+	}
 	if _, err := s.stop("local.drift", time.Second); err != nil {
 		t.Fatal(err)
 	}
