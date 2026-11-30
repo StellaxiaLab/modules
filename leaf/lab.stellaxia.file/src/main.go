@@ -151,8 +151,10 @@ func run() error {
 		// open and can be listed. A module that came up without a grant is
 		// ready too — it has nothing to serve, and saying otherwise would make
 		// a refused permission look like a crash loop.
-		Readiness:  func(context.Context) (bool, string) { return true, "" },
-		Operations: newOperationsHandler(manager, transfers),
+		Readiness: func(context.Context) (bool, string) { return true, "" },
+		// Folder offers (Derra 1-04) come and go while the module runs: the
+		// Daemon's roots file is re-read before each call.
+		Operations: newOfferedRoots(os.Getenv(offeredRootsFileEnv), manager).handler(newOperationsHandler(manager, transfers)),
 	})
 	if err != nil {
 		return fmt.Errorf("bind workload endpoint: %w", err)

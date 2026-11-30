@@ -110,6 +110,15 @@ sequenceDiagram
 - `rename`에는 공유 폴더 간 이동이 없다. 봉쇄는 공유 폴더 단위다(`store.go` 주석).
 - `os.Root`에는 Truncate가 없어, 봉쇄된 핸들로 열어서 자른다(`store.go` 주석).
 
+## 5a. Derra 폴더 공개 루트 (1-04)
+
+- Leaf Daemon은 status가 active인 폴더 공개를 `<data_dir>/derra/roots.json`에 적는다: `{schema_version: 1, roots: [{name: "derra-N", path, read_only, accounts, offer_id}]}`. 공개를 열고·고치고·철회할 때 바로, 시간대·만료·사람 감지 때문에 15초마다 다시 쓴다.
+- host는 그 파일 경로를 `TERRA_MODULE_OFFERED_ROOTS_FILE`로 넘긴다. `TERRA_MODULE_SHARED_ROOTS`와 같은 선언(`permissions.storage: ["shared-roots"]`)과 같은 신뢰 문을 지난 모듈에만 준다.
+- 이 모듈은 **호출마다** 파일을 다시 읽는다(`offered.go`). 내용이 같으면 아무것도 하지 않고, 바뀌었으면 새 루트를 열고 빠진 루트를 닫는다. 그래서 재시작 없이 반영되고, 철회된 공개는 다음 호출부터 `ROOT_NOT_FOUND`다(DD-17).
+- 파일이 없으면 공개 루트가 없다. 해석할 수 없거나 schema_version이 다르면 공개 루트를 모두 닫는다. 읽기 자체가 실패하면(Windows에서 Daemon이 새 파일로 바꾸는 순간의 공유 위반) 약 150ms 동안 다시 읽고, 그래도 실패하면 마지막으로 읽은 목록을 최대 5초 유지한 뒤 모두 닫는다. 철회는 보통 다음 호출부터, 읽기가 계속 실패해도 5초 안에 막힌다.
+- 공개 루트는 `X-Terra-Principal`(`"<계정> via <앱>"`이면 계정)이 `accounts`에 있어야 쓴다. 밖이면 `FILE_ROOT_FORBIDDEN`(403)이고 `roots.list`에도 보이지 않는다. `read_only`면 쓰기 op가 `FILE_ROOT_READ_ONLY`(403)다. store도 쓰기를 따로 막으므로 전송 경로도 쓰지 못한다.
+- `storage.shared_dirs`·memos(granted 루트)는 지금처럼 모든 호출자에게 읽기·쓰기로 열린다. 공개 루트 이름이 granted 이름과 겹치면 공개 쪽을 열지 않는다.
+
 ## 6. 패키지 구조와 시험
 
 ```

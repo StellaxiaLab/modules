@@ -57,6 +57,13 @@ var (
 	// with them. Nothing was written. This is what makes a failed write safe to
 	// send again: bytes that are not the bytes the caller meant never land.
 	ErrChecksumMismatch = errors.New("bytes do not match the digest sent with them")
+	// ErrRootReadOnly is a write to a root a folder offer opened read-only
+	// (Derra 1-04). Nothing was written.
+	ErrRootReadOnly = errors.New("shared folder is read-only")
+	// ErrRootForbidden is a caller whose account the folder offer does not
+	// list. It is not ErrRootMissing: the root exists, this caller may not
+	// use it.
+	ErrRootForbidden = errors.New("shared folder is not open to this account")
 )
 
 // FileInfo is one entry as callers see it. Paths are slash-separated and
@@ -92,16 +99,48 @@ type Chunk struct {
 }
 
 // Manager owns one confined handle per shared folder.
+//
+// There are two kinds of root. Granted roots come from the host at start
+// (storage.shared_dirs, memos) and stay for the life of the process, open to
+// every caller as they always were. Offered roots come from the Daemon's folder
+// offers (Derra 1-04) and change while the module runs: SetOffered replaces
+// them, each carries the offer's access and accounts, and a root that leaves
+// the set is closed so the next call on it is refused.
 type Manager struct {
 	mu    sync.RWMutex
 	roots map[string]*root
 	order []string
+	// offered lists the offered root names in the order the Daemon gave them.
+	offered []string
 }
 
 type root struct {
 	name   string
 	path   string
 	handle *os.Root
+	// offered marks a root from a folder offer; readOnly and accounts apply to
+	// those only.
+	offered  bool
+	readOnly bool
+	accounts []string
+}
+
+// OfferedRoot is one root a folder offer opens: the Daemon's roots file entry.
+type OfferedRoot struct {
+	Name     string   `json:"name"`
+	Path     string   `json:"path"`
+	ReadOnly bool     `json:"read_only"`
+	Accounts []string `json:"accounts"`
+	OfferID  string   `json:"offer_id"`
+}
+
+// RootInfo is a root as roots.list shows it.
+type RootInfo struct {
+	Name     string `json:"name"`
+	Path     string `json:"path"`
+	ReadOnly bool   `json:"read_only"`
+	// Offered is true for a root a Derra folder offer opened.
+	Offered bool `json:"offered"`
 }
 
 // NewManager opens a confined handle for each granted shared folder.
@@ -139,18 +178,105 @@ func (m *Manager) Close() error {
 	}
 	m.roots = map[string]*root{}
 	m.order = nil
+	m.offered = nil
 	return firstErr
 }
 
-// Roots lists the shared folders in the order they were granted.
-func (m *Manager) Roots() []modulert.SharedRoot {
+// SetOffered replaces the offered roots with the given set. A root whose name
+// and path are unchanged keeps its handle (only its access and accounts are
+// updated), a new one is opened, and one that left the set is closed — a call
+// already holding it fails rather than finishing on a withdrawn folder.
+//
+// A name a granted root already uses is skipped, and so is a folder that
+// cannot be opened: unlike a granted root, an offered one comes and goes, and
+// one bad offer must not close the others. The skipped names are returned so
+// the caller can log them.
+func (m *Manager) SetOffered(offered []OfferedRoot) (skipped []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	next := map[string]*root{}
+	var order []string
+	for _, entry := range offered {
+		name := strings.TrimSpace(entry.Name)
+		if name == "" || next[name] != nil {
+			skipped = append(skipped, entry.Name)
+			continue
+		}
+		if existing, ok := m.roots[name]; ok && !existing.offered {
+			skipped = append(skipped, name)
+			continue
+		}
+		accounts := append([]string(nil), entry.Accounts...)
+		if existing, ok := m.roots[name]; ok && existing.path == entry.Path {
+			existing.readOnly, existing.accounts = entry.ReadOnly, accounts
+			next[name] = existing
+			order = append(order, name)
+			continue
+		}
+		handle, err := os.OpenRoot(entry.Path)
+		if err != nil {
+			skipped = append(skipped, name)
+			continue
+		}
+		next[name] = &root{name: name, path: entry.Path, handle: handle, offered: true, readOnly: entry.ReadOnly, accounts: accounts}
+		order = append(order, name)
+	}
+	for _, name := range m.offered {
+		if current := m.roots[name]; current != nil && next[name] != current {
+			_ = current.handle.Close()
+		}
+		delete(m.roots, name)
+	}
+	for name, r := range next {
+		m.roots[name] = r
+	}
+	m.offered = order
+	return skipped
+}
+
+// Roots lists the shared folders: the granted ones in the order they were
+// granted, then the offered ones.
+func (m *Manager) Roots() []RootInfo {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	listed := make([]modulert.SharedRoot, 0, len(m.order))
-	for _, name := range m.order {
-		listed = append(listed, modulert.SharedRoot{Name: name, Path: m.roots[name].path})
+	listed := make([]RootInfo, 0, len(m.order)+len(m.offered))
+	for _, name := range append(append([]string(nil), m.order...), m.offered...) {
+		r := m.roots[name]
+		listed = append(listed, RootInfo{Name: name, Path: r.path, ReadOnly: r.readOnly, Offered: r.offered})
 	}
 	return listed
+}
+
+// Allowed answers whether account may use the root, and for a write whether
+// the root takes one. A root nobody registered answers nil: the operation
+// itself then says ErrRootMissing, which is the answer that caller needs.
+//
+// Granted roots are open to every caller, as they were before offers existed.
+// An offered root is open to the accounts its offer lists ("*" is everyone);
+// an empty account matches only "*".
+func (m *Manager) Allowed(name, account string, write bool) error {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	r, ok := m.roots[strings.TrimSpace(name)]
+	if !ok || !r.offered {
+		return nil
+	}
+	if !accountAllowed(r.accounts, account) {
+		return fmt.Errorf("%w: %s", ErrRootForbidden, name)
+	}
+	if write && r.readOnly {
+		return fmt.Errorf("%w: %s", ErrRootReadOnly, name)
+	}
+	return nil
+}
+
+func accountAllowed(accounts []string, account string) bool {
+	for _, allowed := range accounts {
+		if allowed == "*" || (account != "" && allowed == account) {
+			return true
+		}
+	}
+	return false
 }
 
 // lookup resolves a shared folder name to its handle.
@@ -160,6 +286,20 @@ func (m *Manager) lookup(name string) (*root, error) {
 	r, ok := m.roots[strings.TrimSpace(name)]
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrRootMissing, name)
+	}
+	return r, nil
+}
+
+// lookupWrite is lookup for an operation that changes the folder: a read-only
+// offered root refuses it here, below every caller, so no path (entries,
+// transfers) writes into one.
+func (m *Manager) lookupWrite(name string) (*root, error) {
+	r, err := m.lookup(name)
+	if err != nil {
+		return nil, err
+	}
+	if r.offered && r.readOnly {
+		return nil, fmt.Errorf("%w: %s", ErrRootReadOnly, name)
 	}
 	return r, nil
 }
@@ -319,7 +459,7 @@ func (m *Manager) Stat(rootName, requested string) (FileInfo, error) {
 // refused every directory on sight, which made "remove this empty folder"
 // impossible to express.
 func (m *Manager) Remove(rootName, requested string, recursive bool) error {
-	r, err := m.lookup(rootName)
+	r, err := m.lookupWrite(rootName)
 	if err != nil {
 		return err
 	}
@@ -435,7 +575,7 @@ func (m *Manager) WriteChunk(rootName, requested string, chunk Chunk) error {
 	if chunk.Offset < 0 {
 		return fmt.Errorf("chunk offset must be zero or more")
 	}
-	r, err := m.lookup(rootName)
+	r, err := m.lookupWrite(rootName)
 	if err != nil {
 		return err
 	}
@@ -546,7 +686,7 @@ func (m *Manager) WriteAt(rootName, requested string, offset int64, data []byte,
 			return FileInfo{}, fmt.Errorf("%w: sent %s, computed %s", ErrChecksumMismatch, digest, computed)
 		}
 	}
-	r, err := m.lookup(rootName)
+	r, err := m.lookupWrite(rootName)
 	if err != nil {
 		return FileInfo{}, err
 	}
@@ -597,7 +737,7 @@ func (m *Manager) Truncate(rootName, requested string, size int64) (FileInfo, er
 	if size < 0 {
 		return FileInfo{}, fmt.Errorf("size must be zero or more")
 	}
-	r, err := m.lookup(rootName)
+	r, err := m.lookupWrite(rootName)
 	if err != nil {
 		return FileInfo{}, err
 	}
@@ -639,7 +779,7 @@ func (m *Manager) Truncate(rootName, requested string, size int64) (FileInfo, er
 // success and created comes back false, so a caller can still tell which
 // happened.
 func (m *Manager) Mkdir(rootName, requested string, parents bool) (created bool, err error) {
-	r, err := m.lookup(rootName)
+	r, err := m.lookupWrite(rootName)
 	if err != nil {
 		return false, err
 	}
@@ -684,7 +824,7 @@ func (m *Manager) Mkdir(rootName, requested string, parents bool) (created bool,
 // that needs an atomic replacement writes a temporary file and renames it over
 // the target, the same way it would locally.
 func (m *Manager) Rename(rootName, from, to string) error {
-	r, err := m.lookup(rootName)
+	r, err := m.lookupWrite(rootName)
 	if err != nil {
 		return err
 	}
