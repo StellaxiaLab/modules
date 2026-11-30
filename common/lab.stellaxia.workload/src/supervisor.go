@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -64,9 +66,19 @@ func (s *service) buildEnv(w *Workload) ([]string, error) {
 	return out, nil
 }
 
-// start launches the program and hands it to a supervise loop. It is
-// idempotent: a program that is already running answers with its current state.
+// start launches the program as the module itself (auto-start at boot).
 func (s *service) start(id string) (*Workload, error) {
+	return s.startAs(context.Background(), id, systemCaller)
+}
+
+// startAs launches the program and hands it to a supervise loop. It is
+// idempotent: a program that is already running answers with its current
+// state. Starting a registered program is T1 (DD-43, FR-LC09): but an app or
+// agent may not start one whose file changed since it was registered (409
+// WORKLOAD_EXEC_DRIFT) - that would run something nobody approved; a person
+// (the CLI) still only sees the drift reported (D-16). A declared port that
+// is already taken refuses the start (B-12).
+func (s *service) startAs(ctx context.Context, id string, c caller) (*Workload, error) {
 	if err := s.guardElevated(); err != nil {
 		return nil, err
 	}
@@ -77,14 +89,38 @@ func (s *service) start(id string) (*Workload, error) {
 		return nil, notFound(id)
 	}
 	if e.run != nil {
-		c := clone(e.w)
+		w := clone(e.w)
 		s.mu.Unlock()
-		return c, nil
+		return w, nil
 	}
 	if _, err := os.Stat(e.w.Source.ExecPath); err != nil {
 		e.w.Status = StatusUnavailable
 		s.mu.Unlock()
 		return nil, errf(409, "WORKLOAD_EXEC_MISSING", "%s was registered from %q, which no longer exists", id, e.w.Source.ExecPath)
+	}
+	planned := clone(e.w)
+	s.mu.Unlock()
+
+	if c.delegated {
+		if err := refuseDrift(planned); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.checkPorts(ctx, planned); err != nil {
+		s.st.appendEvent(id, "start_refused", map[string]any{"error": err.Error()})
+		return nil, err
+	}
+
+	s.mu.Lock()
+	e, ok = s.entries[id]
+	if !ok {
+		s.mu.Unlock()
+		return nil, notFound(id)
+	}
+	if e.run != nil {
+		w := clone(e.w)
+		s.mu.Unlock()
+		return w, nil
 	}
 	rs := &runState{loopDone: make(chan struct{}), cancelSleep: make(chan struct{})}
 	e.run = rs
@@ -354,11 +390,41 @@ func (s *service) stop(id string, timeout time.Duration) (*StopResult, error) {
 func (rs *runState) wake() { rs.wakeOnce.Do(func() { close(rs.cancelSleep) }) }
 
 func (s *service) restart(id string, timeout time.Duration) (*Workload, error) {
+	return s.restartAs(context.Background(), id, timeout, systemCaller)
+}
+
+// restartAs refuses a drifted program to an app or agent before it stops the
+// running one, so a refusal never leaves the program down.
+func (s *service) restartAs(ctx context.Context, id string, timeout time.Duration, c caller) (*Workload, error) {
 	if err := s.guardElevated(); err != nil {
 		return nil, err
+	}
+	if c.delegated {
+		w, err := s.get(id)
+		if err != nil {
+			return nil, err
+		}
+		if err := refuseDrift(w); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := s.stop(id, timeout); err != nil {
 		return nil, err
 	}
-	return s.start(id)
+	return s.startAs(ctx, id, c)
+}
+
+// refuseDrift answers 409 WORKLOAD_EXEC_DRIFT when the registered file is
+// not the one that was registered.
+func refuseDrift(w *Workload) error {
+	now, err := fileDigest(w.Source.ExecPath)
+	if err != nil {
+		return errf(409, "WORKLOAD_EXEC_MISSING", "%s was registered from %q, which cannot be read now", w.WorkloadID, w.Source.ExecPath)
+	}
+	if now != w.Source.DigestAtRegister {
+		return &apiError{Status: 409, Code: "WORKLOAD_EXEC_DRIFT",
+			Message: fmt.Sprintf("%s: %q changed since it was registered; an app or agent cannot start it until a person approves the change (update, T3)", w.WorkloadID, w.Source.ExecPath),
+			Details: map[string]any{"digest_at_register": w.Source.DigestAtRegister, "digest_now": now}}
+	}
+	return nil
 }

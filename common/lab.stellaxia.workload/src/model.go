@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -74,6 +75,11 @@ type Spec struct {
 	Env        EnvSpec  `json:"env"`
 	Restart    Restart  `json:"restart"`
 	AutoStart  bool     `json:"auto_start"`
+	// URL is where a person opens the program (FR-LC10), http or https.
+	URL string `json:"url,omitempty"`
+	// Ports are the ports the program listens on; a start checks they are
+	// free first (B-12).
+	Ports []PortSpec `json:"ports,omitempty"`
 }
 
 type EnvSpec struct {
@@ -101,10 +107,12 @@ type LastExit struct {
 }
 
 // apiError carries a contract error code and its HTTP status through the layers.
+// Details are extra fields of the error object (a port conflict's holders).
 type apiError struct {
 	Status  int
 	Code    string
 	Message string
+	Details map[string]any
 }
 
 func (e *apiError) Error() string { return e.Code + ": " + e.Message }
@@ -156,3 +164,17 @@ func fileDigest(path string) (string, error) {
 }
 
 var errNotFound = errors.New("workload not found")
+
+// validateURL accepts an empty address or an http(s) one with a host: the
+// address is opened in a browser, so nothing else may ride in it.
+func validateURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return "", errf(400, "WORKLOAD_ID_INVALID", "url %q must be an http or https address", raw)
+	}
+	return raw, nil
+}

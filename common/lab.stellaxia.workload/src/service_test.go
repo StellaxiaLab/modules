@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -47,6 +48,9 @@ func newTestService(t *testing.T) *service {
 		t.Fatal(err)
 	}
 	s.backoff = 20 * time.Millisecond
+	// The runner's sockets and processes never decide an answer.
+	s.probe = func(context.Context, PortSpec) portAnswer { return portAnswer{Holders: []portHolder{}, ProcessKnown: true} }
+	s.usage = newUsageSampler(func(int) (time.Duration, uint64, error) { return 0, 0, errUsageUnavailable })
 	t.Cleanup(func() {
 		for _, w := range s.list() {
 			_, _ = s.stop(w.WorkloadID, time.Second)

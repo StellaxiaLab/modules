@@ -1,10 +1,10 @@
 {
   "schemaVersion": 2,
   "id": "lab.stellaxia.workload",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "kind": "service",
   "name": "Terra Workload",
-  "description": "Terra가 Terra를 모르는 프로그램을 맡는다 — 실행 파일을 경로로 참조 등록하고 시작·정지·로그를 본다 (Workload M1: 참조 등록 · exec 드라이버 · 한 노드).",
+  "description": "Terra가 Terra를 모르는 프로그램을 맡는다 — 실행 파일을 경로로 참조 등록하고 시작·정지·로그를 본다 (Workload M1: 참조 등록 · exec 드라이버 · 한 노드; 로컬 씬: 주소·포트 선언, 시작 전 포트 확인, 프로세스 사용량).",
   "compatibility": {
     "products": [
       "leaf",
@@ -26,7 +26,7 @@
     "capabilities": [
       {
         "id": "lab.stellaxia.workload",
-        "version": "0.1.0"
+        "version": "0.2.0"
       }
     ]
   },
@@ -111,6 +111,17 @@
               "pointer": "/force",
               "summary": "같은 id가 있으면 교체",
               "type": "boolean"
+            },
+            {
+              "name": "url",
+              "pointer": "/url",
+              "summary": "여는 주소 (http·https)"
+            },
+            {
+              "name": "port",
+              "pointer": "/ports",
+              "summary": "듣는 포트 (3000, 53/udp; 여러 번)",
+              "type": "string-list"
             }
           ]
         },
@@ -189,6 +200,17 @@
               "pointer": "/auto_start",
               "summary": "자동 시작 켜기",
               "type": "boolean"
+            },
+            {
+              "name": "url",
+              "pointer": "/url",
+              "summary": "여는 주소 (http·https, 빈 값이면 지움)"
+            },
+            {
+              "name": "port",
+              "pointer": "/ports",
+              "summary": "듣는 포트 (통째로 교체)",
+              "type": "string-list"
             }
           ]
         },
@@ -337,6 +359,12 @@
   "permissions": {
     "storage": [
       "module-data"
+    ],
+    "coreOperations": [
+      {
+        "id": "terra.daemon.ports.get",
+        "versionRange": ">=1.0.0 <2.0.0"
+      }
     ]
   }
 }

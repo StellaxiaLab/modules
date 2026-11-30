@@ -34,6 +34,12 @@ type service struct {
 	// timing knobs, replaced by tests
 	stable  time.Duration
 	backoff time.Duration // overrides backoff_ms when > 0 (tests)
+
+	// probe answers whether a declared port is free (ports.go); usage
+	// measures a running program (usage.go). Both are replaced by tests so
+	// the runner's sockets and processes never decide an answer.
+	probe portProbe
+	usage *usageSampler
 }
 
 type entry struct {
@@ -52,7 +58,7 @@ type runState struct {
 }
 
 func newService(st *store) (*service, error) {
-	s := &service{st: st, entries: map[string]*entry{}, stable: stableAfter}
+	s := &service{st: st, entries: map[string]*entry{}, stable: stableAfter, probe: newPortProbe(), usage: newUsageSampler(processUsage)}
 	list, err := st.list()
 	if err != nil {
 		return nil, err
@@ -133,6 +139,8 @@ type registerInput struct {
 	BackoffMs   *int              `json:"backoff_ms"`
 	AutoStart   bool              `json:"auto_start"`
 	Force       bool              `json:"force"`
+	URL         string            `json:"url"`
+	Ports       []PortSpec        `json:"ports"`
 }
 
 func parseEnvPairs(pairs []string) (map[string]string, error) {
@@ -185,7 +193,16 @@ func validateRestart(r Restart) error {
 	return nil
 }
 
+// register records a program. Registering decides what this node will run,
+// so an app or agent cannot do it directly (T3, DD-43).
 func (s *service) register(in registerInput) (*Workload, error) {
+	return s.registerAs(in, systemCaller)
+}
+
+func (s *service) registerAs(in registerInput, c caller) (*Workload, error) {
+	if c.delegated {
+		return nil, approvalRequired("registering a program")
+	}
 	if err := s.guardElevated(); err != nil {
 		return nil, err
 	}
@@ -200,6 +217,14 @@ func (s *service) register(in registerInput) (*Workload, error) {
 		return nil, err
 	}
 	overrides = filterSecrets(overrides)
+	address, err := validateURL(in.URL)
+	if err != nil {
+		return nil, err
+	}
+	ports, err := normalizePorts(in.Ports)
+	if err != nil {
+		return nil, err
+	}
 
 	r := Restart{Policy: RestartNever, MaxRestarts: defaultMaxRestarts, BackoffMs: defaultBackoffMs}
 	if in.Restart != "" {
@@ -242,6 +267,7 @@ func (s *service) register(in registerInput) (*Workload, error) {
 		Spec: Spec{
 			Args: nonNil(in.Args), WorkingDir: workDir, Restart: r, AutoStart: in.AutoStart,
 			Env: EnvSpec{Mode: mode, Keys: sortedKeys(snapshot), Overrides: overrides},
+			URL: address, Ports: ports,
 		},
 		Status: StatusStopped, CreatedAt: now, UpdatedAt: now,
 	}
@@ -283,6 +309,9 @@ func clone(w *Workload) *Workload {
 	c := *w
 	c.Spec.Args = append([]string{}, w.Spec.Args...)
 	c.Spec.Env.Keys = append([]string{}, w.Spec.Env.Keys...)
+	if w.Spec.Ports != nil {
+		c.Spec.Ports = append([]PortSpec{}, w.Spec.Ports...)
+	}
 	if w.Spec.Env.Overrides != nil {
 		c.Spec.Env.Overrides = map[string]string{}
 		for k, v := range w.Spec.Env.Overrides {
@@ -347,12 +376,28 @@ type updateInput struct {
 	MaxRestarts *int              `json:"max_restarts"`
 	BackoffMs   *int              `json:"backoff_ms"`
 	AutoStart   *bool             `json:"auto_start"`
+	URL         *string           `json:"url"`
+	Ports       *[]PortSpec       `json:"ports"`
+}
+
+// changesExecution is whether the update changes what is run: the arguments,
+// the folder it runs in or its environment (DD-43: T3). The name, restart
+// policy, auto-start, address and ports do not.
+func (in updateInput) changesExecution() bool {
+	return in.Args != nil || in.WorkingDir != nil || in.EnvOverride != nil || len(in.Snapshot) > 0
 }
 
 // update edits a registration. It applies from the next start (FR-A5), so it
 // is allowed while the program runs. It changes what a program will be run
 // with, so the elevation guard covers it like register.
 func (s *service) update(in updateInput) (*Workload, error) {
+	return s.updateAs(in, systemCaller)
+}
+
+func (s *service) updateAs(in updateInput, c caller) (*Workload, error) {
+	if c.delegated && in.changesExecution() {
+		return nil, approvalRequired("changing a program's arguments, folder or environment")
+	}
 	if err := s.guardElevated(); err != nil {
 		return nil, err
 	}
@@ -390,6 +435,20 @@ func (s *service) update(in updateInput) (*Workload, error) {
 	}
 	if in.AutoStart != nil {
 		w.Spec.AutoStart = *in.AutoStart
+	}
+	if in.URL != nil {
+		address, err := validateURL(*in.URL)
+		if err != nil {
+			return nil, err
+		}
+		w.Spec.URL = address
+	}
+	if in.Ports != nil {
+		ports, err := normalizePorts(*in.Ports)
+		if err != nil {
+			return nil, err
+		}
+		w.Spec.Ports = ports
 	}
 	if err := validateRestart(w.Spec.Restart); err != nil {
 		return nil, err
