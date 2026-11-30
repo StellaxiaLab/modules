@@ -237,6 +237,15 @@
    ],
    "risk": "read"
   },
+  "terra.daemon.derra.local.get": {
+   "scopes": [
+    "local"
+   ],
+   "permissions": [
+    "node.read"
+   ],
+   "risk": "read"
+  },
   "terra.daemon.derra.offers.by-offer-id.delete": {
    "scopes": [
     "local"
@@ -887,6 +896,15 @@
    "scopes": [
     "local",
     "cluster"
+   ],
+   "permissions": [
+    "node.read"
+   ],
+   "risk": "read"
+  },
+  "terra.daemon.ports.get": {
+   "scopes": [
+    "local"
    ],
    "permissions": [
     "node.read"
