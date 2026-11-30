@@ -7,7 +7,7 @@
     }
   },
   "contractId": "lab.stellaxia.workload.api",
-  "contractVersion": "0.1.0",
+  "contractVersion": "0.2.0",
   "defaultLocale": "ko-KR",
   "description": "이 계약이 Gateway route의 단일 원본입니다. Terra가 Terra를 모르는 프로그램을 맡는 Workload M1(참조 등록 · exec 드라이버 · 한 노드) 표면입니다. 설계: terra-docs docs/modules/terra-workload/.",
   "errors": {
@@ -70,6 +70,24 @@
       "httpStatus": 403,
       "retryable": false,
       "title": "데몬 승격 상태"
+    },
+    "WORKLOAD_PORT_UNAVAILABLE": {
+      "description": "선언한 포트가 이미 쓰이고 있어 시작하지 않았다. error에 port, protocol, holders, process_known이 실린다. 그 프로세스를 끄거나 포트를 바꾼다(M4 PORT_UNAVAILABLE을 앞당겨 쓴다).",
+      "httpStatus": 409,
+      "retryable": false,
+      "title": "포트 사용 중"
+    },
+    "WORKLOAD_EXEC_DRIFT": {
+      "description": "실행 파일이 등록 때와 달라 앱·에이전트의 시작을 거절했다(DD-43). 사람이 update(T3)로 다시 승인하거나 CLI로 시작한다. error에 digest_at_register·digest_now가 실린다.",
+      "httpStatus": 409,
+      "retryable": false,
+      "title": "실행 파일 바뀜"
+    },
+    "WORKLOAD_APPROVAL_REQUIRED": {
+      "description": "등록과 실행을 바꾸는 수정은 승인 문 T3다. 앱 토큰·에이전트는 직접 할 수 없고 사람의 승인을 거쳐야 한다(DD-43).",
+      "httpStatus": 403,
+      "retryable": false,
+      "title": "승인 필요"
     }
   },
   "operations": {
@@ -437,6 +455,40 @@
                         "type": "boolean",
                         "description": "Terra(모듈)가 뜰 때 자동 시작.",
                         "title": "자동 시작"
+                      },
+                      "url": {
+                        "type": "string",
+                        "title": "주소",
+                        "description": "사람이 여는 주소(FR-LC10). 없으면 빠진다."
+                      },
+                      "ports": {
+                        "type": "array",
+                        "title": "포트",
+                        "description": "이 프로그램이 듣는다고 선언한 포트.",
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "port": {
+                              "type": "integer",
+                              "title": "포트",
+                              "description": "듣는 포트."
+                            },
+                            "protocol": {
+                              "type": "string",
+                              "enum": [
+                                "tcp",
+                                "udp"
+                              ],
+                              "title": "프로토콜",
+                              "description": "tcp 또는 udp."
+                            }
+                          },
+                          "required": [
+                            "port",
+                            "protocol"
+                          ]
+                        }
                       }
                     },
                     "required": [
@@ -620,7 +672,7 @@
         }
       ],
       "category": "workload",
-      "description": "실행 파일 경로로 참조 등록한다. 복사하지 않고 manifest도 거치지 않는다. Daemon이 승격(관리자/root)이면 WORKLOAD_DAEMON_ELEVATED로 거부한다.",
+      "description": "실행 파일 경로로 참조 등록한다. 복사하지 않고 manifest도 거치지 않는다. Daemon이 승격(관리자/root)이면 WORKLOAD_DAEMON_ELEVATED로 거부한다. 무엇을 돌릴지 정하는 일이라 승인 문 T3다(DD-43): 앱 토큰·에이전트(X-Terra-Delegate, 또는 원격 경로의 \"<사용자> via <앱>\" Principal)가 직접 부르면 403 WORKLOAD_APPROVAL_REQUIRED이고, 사람의 승인은 Terra 승인 문(사람 자격, 위임 없음)으로 온다. CLI(OS 사용자)는 그대로 된다.",
       "errors": [
         "WORKLOAD_UNAVAILABLE",
         "WORKLOAD_ID_INVALID",
@@ -629,7 +681,8 @@
         "WORKLOAD_ALREADY_EXISTS",
         "WORKLOAD_RUNNING",
         "WORKLOAD_DAEMON_ELEVATED",
-        "WORKLOAD_PERMISSION_DENIED"
+        "WORKLOAD_PERMISSION_DENIED",
+        "WORKLOAD_APPROVAL_REQUIRED"
       ],
       "execution": {
         "cancellation": "before-dispatch",
@@ -651,6 +704,17 @@
         "timeoutMs": {
           "default": 5000,
           "maximum": 30000
+        },
+        "approval": {
+          "tier": "T3",
+          "impact": "node",
+          "inputs": [
+            "workload_id",
+            "exec_path",
+            "args",
+            "working_dir",
+            "env"
+          ]
         }
       },
       "input": {
@@ -739,6 +803,50 @@
               "type": "boolean",
               "description": "같은 id가 있으면 (실행 중이 아닐 때) 교체한다.",
               "title": "교체"
+            },
+            "url": {
+              "type": "string",
+              "title": "주소",
+              "description": "사람이 여는 주소(FR-LC10). http·https만. 빈 문자열이면 지운다."
+            },
+            "ports": {
+              "type": "array",
+              "title": "포트",
+              "maxItems": 32,
+              "description": "이 프로그램이 듣는 포트. 시작 전에 비었는지 본다(B-12). {port, protocol?} 또는 CLI 꼴 \"3000\"·\"53/udp\". 빈 배열이면 지운다.",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "port": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 65535,
+                        "title": "포트",
+                        "description": "듣는 포트."
+                      },
+                      "protocol": {
+                        "type": "string",
+                        "enum": [
+                          "tcp",
+                          "udp"
+                        ],
+                        "title": "프로토콜",
+                        "description": "기본 tcp."
+                      }
+                    },
+                    "required": [
+                      "port"
+                    ]
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^[0-9]{1,5}(/(tcp|udp))?$"
+                  }
+                ]
+              }
             }
           },
           "required": [
@@ -909,6 +1017,40 @@
                   "type": "boolean",
                   "description": "Terra(모듈)가 뜰 때 자동 시작.",
                   "title": "자동 시작"
+                },
+                "url": {
+                  "type": "string",
+                  "title": "주소",
+                  "description": "사람이 여는 주소(FR-LC10). 없으면 빠진다."
+                },
+                "ports": {
+                  "type": "array",
+                  "title": "포트",
+                  "description": "이 프로그램이 듣는다고 선언한 포트.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "port": {
+                        "type": "integer",
+                        "title": "포트",
+                        "description": "듣는 포트."
+                      },
+                      "protocol": {
+                        "type": "string",
+                        "enum": [
+                          "tcp",
+                          "udp"
+                        ],
+                        "title": "프로토콜",
+                        "description": "tcp 또는 udp."
+                      }
+                    },
+                    "required": [
+                      "port",
+                      "protocol"
+                    ]
+                  }
                 }
               },
               "required": [
@@ -1282,6 +1424,40 @@
                   "type": "boolean",
                   "description": "Terra(모듈)가 뜰 때 자동 시작.",
                   "title": "자동 시작"
+                },
+                "url": {
+                  "type": "string",
+                  "title": "주소",
+                  "description": "사람이 여는 주소(FR-LC10). 없으면 빠진다."
+                },
+                "ports": {
+                  "type": "array",
+                  "title": "포트",
+                  "description": "이 프로그램이 듣는다고 선언한 포트.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "port": {
+                        "type": "integer",
+                        "title": "포트",
+                        "description": "듣는 포트."
+                      },
+                      "protocol": {
+                        "type": "string",
+                        "enum": [
+                          "tcp",
+                          "udp"
+                        ],
+                        "title": "프로토콜",
+                        "description": "tcp 또는 udp."
+                      }
+                    },
+                    "required": [
+                      "port",
+                      "protocol"
+                    ]
+                  }
                 }
               },
               "required": [
@@ -1449,13 +1625,14 @@
         }
       ],
       "category": "workload",
-      "description": "인자·작업 디렉터리·환경·재시작 정책을 고친다. 다음 시작부터 적용된다. 등록과 같은 승격 가드를 받는다.",
+      "description": "인자·작업 디렉터리·환경·재시작 정책·주소·포트를 고친다. 다음 시작부터 적용된다. 등록과 같은 승격 가드를 받는다. 실행되는 것을 바꾸는 변경(args·working_dir·env·env_snapshot)만 승인 문 T3다(DD-43): 앱 토큰·에이전트가 그것을 직접 바꾸면 403 WORKLOAD_APPROVAL_REQUIRED이다. 이름·재시작 정책·자동 시작·url·ports는 T1이라 누구나 바꾼다.",
       "errors": [
         "WORKLOAD_UNAVAILABLE",
         "WORKLOAD_NOT_FOUND",
         "WORKLOAD_ID_INVALID",
         "WORKLOAD_DAEMON_ELEVATED",
-        "WORKLOAD_PERMISSION_DENIED"
+        "WORKLOAD_PERMISSION_DENIED",
+        "WORKLOAD_APPROVAL_REQUIRED"
       ],
       "execution": {
         "cancellation": "before-dispatch",
@@ -1477,6 +1654,17 @@
         "timeoutMs": {
           "default": 5000,
           "maximum": 30000
+        },
+        "approval": {
+          "tier": "T3",
+          "impact": "node",
+          "inputs": [
+            "workload_id",
+            "args",
+            "working_dir",
+            "env",
+            "env_snapshot"
+          ]
         }
       },
       "input": {
@@ -1550,6 +1738,50 @@
               "type": "boolean",
               "description": "모듈이 뜰 때 자동 시작.",
               "title": "자동 시작"
+            },
+            "url": {
+              "type": "string",
+              "title": "주소",
+              "description": "사람이 여는 주소(FR-LC10). http·https만. 빈 문자열이면 지운다."
+            },
+            "ports": {
+              "type": "array",
+              "title": "포트",
+              "maxItems": 32,
+              "description": "이 프로그램이 듣는 포트. 시작 전에 비었는지 본다(B-12). {port, protocol?} 또는 CLI 꼴 \"3000\"·\"53/udp\". 빈 배열이면 지운다.",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "port": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 65535,
+                        "title": "포트",
+                        "description": "듣는 포트."
+                      },
+                      "protocol": {
+                        "type": "string",
+                        "enum": [
+                          "tcp",
+                          "udp"
+                        ],
+                        "title": "프로토콜",
+                        "description": "기본 tcp."
+                      }
+                    },
+                    "required": [
+                      "port"
+                    ]
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^[0-9]{1,5}(/(tcp|udp))?$"
+                  }
+                ]
+              }
             }
           },
           "required": [
@@ -1719,6 +1951,40 @@
                   "type": "boolean",
                   "description": "Terra(모듈)가 뜰 때 자동 시작.",
                   "title": "자동 시작"
+                },
+                "url": {
+                  "type": "string",
+                  "title": "주소",
+                  "description": "사람이 여는 주소(FR-LC10). 없으면 빠진다."
+                },
+                "ports": {
+                  "type": "array",
+                  "title": "포트",
+                  "description": "이 프로그램이 듣는다고 선언한 포트.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "port": {
+                        "type": "integer",
+                        "title": "포트",
+                        "description": "듣는 포트."
+                      },
+                      "protocol": {
+                        "type": "string",
+                        "enum": [
+                          "tcp",
+                          "udp"
+                        ],
+                        "title": "프로토콜",
+                        "description": "tcp 또는 udp."
+                      }
+                    },
+                    "required": [
+                      "port",
+                      "protocol"
+                    ]
+                  }
                 }
               },
               "required": [
@@ -2029,14 +2295,16 @@
         }
       ],
       "category": "workload",
-      "description": "프로그램을 시작한다. 이미 실행 중이면 현재 상태를 그대로 답한다. Daemon이 승격이면 거부한다.",
+      "description": "프로그램을 시작한다. 이미 실행 중이면 현재 상태를 그대로 답한다. Daemon이 승격이면 거부한다. 등록된 것의 시작은 T1이다(DD-43, FR-LC09). 선언한 포트(spec.ports)가 이미 쓰이고 있으면 아무것도 띄우기 전에 409 WORKLOAD_PORT_UNAVAILABLE로 거절하고, error에 {port, protocol, holders: [{pid, process_name?, owner?}], process_known}을 싣는다 (B-12; terra.daemon.ports.get으로 보고, 그 op가 없으면 직접 묶어 보며 그때 holders는 []·process_known:false다. 이 모듈의 프로그램이 잡고 있으면 owner {kind: workload, id, name}). 앱 토큰·에이전트의 호출은 실행 파일이 등록 때와 다르면 409 WORKLOAD_EXEC_DRIFT다 — update(T3)로 다시 승인받는다. CLI(OS 사용자)는 drift를 보고만 한다(D-16).",
       "errors": [
         "WORKLOAD_UNAVAILABLE",
         "WORKLOAD_NOT_FOUND",
         "WORKLOAD_EXEC_MISSING",
         "WORKLOAD_EXEC_NOT_EXECUTABLE",
         "WORKLOAD_DAEMON_ELEVATED",
-        "WORKLOAD_PERMISSION_DENIED"
+        "WORKLOAD_PERMISSION_DENIED",
+        "WORKLOAD_PORT_UNAVAILABLE",
+        "WORKLOAD_EXEC_DRIFT"
       ],
       "execution": {
         "cancellation": "before-dispatch",
@@ -2373,14 +2641,16 @@
         }
       ],
       "category": "workload",
-      "description": "정지 뒤 다시 시작한다. Daemon이 승격이면 거부한다.",
+      "description": "정지 뒤 다시 시작한다. Daemon이 승격이면 거부한다. 시작과 같은 포트 확인과 drift 규칙을 따른다. 앱 토큰·에이전트에게 drift를 거절할 때는 정지하기 전에 거절한다.",
       "errors": [
         "WORKLOAD_UNAVAILABLE",
         "WORKLOAD_NOT_FOUND",
         "WORKLOAD_EXEC_MISSING",
         "WORKLOAD_EXEC_NOT_EXECUTABLE",
         "WORKLOAD_DAEMON_ELEVATED",
-        "WORKLOAD_PERMISSION_DENIED"
+        "WORKLOAD_PERMISSION_DENIED",
+        "WORKLOAD_PORT_UNAVAILABLE",
+        "WORKLOAD_EXEC_DRIFT"
       ],
       "execution": {
         "cancellation": "before-dispatch",
@@ -2547,7 +2817,7 @@
         }
       ],
       "category": "workload",
-      "description": "상태와 마지막 종료(코드·강제 여부)를 compact하게 답한다. 쓸 수 없음·멈춰 있음·도는 중을 구분한다.",
+      "description": "상태와 마지막 종료(코드·강제 여부)를 compact하게 답한다. 쓸 수 없음·멈춰 있음·도는 중을 구분한다. usage는 실행 중일 때 그 프로세스(자식 제외)의 {cpu_percent, rss_bytes}이다: cpu_percent는 직전 읽기 뒤(처음은 시작 뒤) 코어 하나 기준 백분율(100 = 코어 하나), rss_bytes는 상주 메모리. 잴 수 없는 칸은 null, 돌고 있지 않으면 usage가 null이다.",
       "errors": [
         "WORKLOAD_UNAVAILABLE",
         "WORKLOAD_NOT_FOUND"
@@ -2672,6 +2942,37 @@
               "type": "boolean",
               "description": "등록 뒤 파일이 바뀌었는가.",
               "title": "drift"
+            },
+            "usage": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": false,
+              "title": "사용량",
+              "description": "실행 중인 프로세스의 사용량. 돌고 있지 않으면 null.",
+              "properties": {
+                "cpu_percent": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "title": "CPU",
+                  "description": "직전 읽기 뒤 코어 하나 기준 백분율. 잴 수 없으면 null."
+                },
+                "rss_bytes": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "title": "메모리",
+                  "description": "상주 메모리(바이트). 잴 수 없으면 null."
+                }
+              },
+              "required": [
+                "cpu_percent",
+                "rss_bytes"
+              ]
             }
           },
           "required": [

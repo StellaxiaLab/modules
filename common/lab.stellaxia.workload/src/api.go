@@ -25,7 +25,13 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 func writeAPIError(w http.ResponseWriter, err error) {
 	var ae *apiError
 	if errors.As(err, &ae) {
-		writeJSON(w, ae.Status, map[string]apiErrorBody{"error": {Code: ae.Code, Message: ae.Message}})
+		body := map[string]any{"code": ae.Code, "message": ae.Message}
+		for key, value := range ae.Details {
+			if key != "code" && key != "message" {
+				body[key] = value
+			}
+		}
+		writeJSON(w, ae.Status, map[string]any{"error": body})
 		return
 	}
 	writeJSON(w, http.StatusServiceUnavailable, map[string]apiErrorBody{
@@ -74,7 +80,7 @@ func newOperationsHandler(s *service, version string) http.Handler {
 			writeAPIError(w, err)
 			return
 		}
-		rec, err := s.register(in)
+		rec, err := s.registerAs(in, callerFrom(r))
 		if err != nil {
 			writeAPIError(w, err)
 			return
@@ -98,7 +104,7 @@ func newOperationsHandler(s *service, version string) http.Handler {
 			return
 		}
 		in.WorkloadID = r.PathValue("workload_id")
-		rec, err := s.update(in)
+		rec, err := s.updateAs(in, callerFrom(r))
 		if err != nil {
 			writeAPIError(w, err)
 			return
@@ -124,12 +130,12 @@ func newOperationsHandler(s *service, version string) http.Handler {
 		}
 		writeJSON(w, 200, map[string]any{
 			"workload_id": rec.WorkloadID, "status": rec.Status, "instance": rec.Instance,
-			"last_exit": rec.LastExit, "drift": rec.Source.Drift,
+			"last_exit": rec.LastExit, "drift": rec.Source.Drift, "usage": s.usageOf(rec),
 		})
 	})
 
 	mux.HandleFunc("POST "+apiBase+"/workloads/{workload_id}/start", func(w http.ResponseWriter, r *http.Request) {
-		rec, err := s.start(r.PathValue("workload_id"))
+		rec, err := s.startAs(r.Context(), r.PathValue("workload_id"), callerFrom(r))
 		if err != nil {
 			writeAPIError(w, err)
 			return
@@ -158,7 +164,7 @@ func newOperationsHandler(s *service, version string) http.Handler {
 	})
 
 	mux.HandleFunc("POST "+apiBase+"/workloads/{workload_id}/restart", func(w http.ResponseWriter, r *http.Request) {
-		rec, err := s.restart(r.PathValue("workload_id"), stopTimeout)
+		rec, err := s.restartAs(r.Context(), r.PathValue("workload_id"), stopTimeout, callerFrom(r))
 		if err != nil {
 			writeAPIError(w, err)
 			return

@@ -16,7 +16,7 @@ import (
 	modulesdk "github.com/StellaxiaLab/terra-sdk/modulesdk"
 )
 
-const moduleVersion = "0.1.0"
+const moduleVersion = "0.2.0"
 
 func run() error {
 	identity, err := modulesdk.FromEnv()
