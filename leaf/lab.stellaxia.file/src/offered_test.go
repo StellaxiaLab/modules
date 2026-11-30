@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/StellaxiaLab/modules/leaf/lab.stellaxia.file/store"
 	"github.com/StellaxiaLab/modules/leaf/lab.stellaxia.file/transfer"
@@ -231,22 +232,69 @@ func TestUnreadableRootsFileClosesOfferedRoots(t *testing.T) {
 		t.Fatalf("after a good file = %d", code)
 	}
 
-	// A read error (not "missing") closes them too.
-	reader := newOfferedRoots(f.rootsFile, nil)
+}
+
+// TestRootsFileReadErrorsKeepTheLastGoodList: a read that fails while the
+// Daemon renames the file (a Windows sharing violation) is retried, and a
+// lasting failure keeps the last good list for at most staleLimit — then
+// every offered root closes, so a withdrawal is never held back longer.
+func TestRootsFileReadErrorsKeepTheLastGoodList(t *testing.T) {
+	f := newOfferedFixture(t)
 	files, err := store.NewManager(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer files.Close()
-	reader.manager, reader.logf = files, func(string, ...any) {}
+	clock := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	reader := newOfferedRoots(f.rootsFile, files)
+	var slept []time.Duration
+	reader.logf = func(string, ...any) {}
+	reader.now = func() time.Time { return clock }
+	reader.sleep = func(d time.Duration) { slept = append(slept, d) }
 	reader.sync()
-	if len(files.Roots()) != 1 {
+	if len(files.Roots()) != 2 {
 		t.Fatalf("roots after a good read = %v", files.Roots())
 	}
-	reader.read = func(string) ([]byte, error) { return nil, errors.New("access denied") }
+
+	// A transient violation: two failures, then the file reads.
+	violation := errors.New("The process cannot access the file because it is being used by another process.")
+	failures := 2
+	reader.read = func(path string) ([]byte, error) {
+		if failures > 0 {
+			failures--
+			return nil, violation
+		}
+		return os.ReadFile(path)
+	}
+	f.offer(t, store.OfferedRoot{Name: "derra-2", Path: f.writeDir, Accounts: []string{"*"}})
+	reader.sync()
+	if roots := files.Roots(); len(roots) != 1 || roots[0].Name != "derra-2" || len(slept) != 2 {
+		t.Fatalf("after a transient violation: roots %v, slept %v", roots, slept)
+	}
+
+	// A lasting failure keeps the last good list…
+	reader.read = func(string) ([]byte, error) { return nil, violation }
+	slept = nil
+	reader.sync()
+	if len(files.Roots()) != 1 || len(slept) != readAttempts-1 {
+		t.Fatalf("on a failed read: roots %v, slept %v", files.Roots(), slept)
+	}
+	clock = clock.Add(staleLimit - time.Millisecond)
+	reader.sync()
+	if len(files.Roots()) != 1 {
+		t.Fatalf("closed before staleLimit: %v", files.Roots())
+	}
+	// …until staleLimit, when every offered root closes.
+	clock = clock.Add(time.Millisecond)
 	reader.sync()
 	if len(files.Roots()) != 0 {
-		t.Fatalf("roots after a failed read = %v", files.Roots())
+		t.Fatalf("still open after staleLimit: %v", files.Roots())
+	}
+	// A good read afterwards opens them again and resets the clock.
+	reader.read = os.ReadFile
+	reader.sync()
+	if len(files.Roots()) != 1 || !reader.failingSince.IsZero() {
+		t.Fatalf("after recovery: roots %v, failingSince %v", files.Roots(), reader.failingSince)
 	}
 }
 
@@ -283,4 +331,51 @@ func TestSetOfferedKeepsGrantedNamesAndSkipsBadFolders(t *testing.T) {
 	if err := files.Allowed("nothing", "bob", true); err != nil {
 		t.Fatalf("Allowed on an unknown root = %v, want nil (the operation says ROOT_NOT_FOUND)", err)
 	}
+}
+
+// TestCallsDuringDaemonRewritesKeepTheirRoot is the production race: the
+// Daemon renames a new roots file over the old one while calls read it. A
+// root present in every version must answer every call.
+func TestCallsDuringDaemonRewritesKeepTheirRoot(t *testing.T) {
+	f := newOfferedFixture(t)
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		dir := filepath.Dir(f.rootsFile)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			readOnly := i%2 == 0
+			encoded, _ := json.Marshal(map[string]any{"schema_version": 1, "roots": []store.OfferedRoot{
+				{Name: "derra-2", Path: f.writeDir, ReadOnly: readOnly, Accounts: []string{"*"}},
+			}})
+			temp, err := os.CreateTemp(dir, ".roots-*")
+			if err != nil {
+				continue
+			}
+			_, _ = temp.Write(encoded)
+			_ = temp.Close()
+			// The Daemon's WriteFileAtomic retries a rename a reader blocks.
+			for attempt := 0; attempt < 5; attempt++ {
+				if os.Rename(temp.Name(), f.rootsFile) == nil {
+					break
+				}
+				time.Sleep(time.Duration(attempt+1) * 20 * time.Millisecond)
+			}
+			_ = os.Remove(temp.Name())
+		}
+	}()
+	for call := 0; call < 200; call++ {
+		if code, answer := f.as(t, "bob", "GET", "/entries?root=derra-2", nil); code != http.StatusOK {
+			close(stop)
+			<-done
+			t.Fatalf("call %d during rewrites = %d %v", call, code, answer)
+		}
+	}
+	close(stop)
+	<-done
 }
