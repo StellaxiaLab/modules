@@ -112,12 +112,20 @@ func TestDelegatedStartRefusesDriftedExecutable(t *testing.T) {
 	if _, err := s.stop("local.drift", time.Second); err != nil {
 		t.Fatal(err)
 	}
-	f, err := os.OpenFile(in.ExecPath, os.O_APPEND|os.O_WRONLY, 0)
+	// Tamper by putting a changed file in place instead of writing into the
+	// old one: Linux can keep a just-reaped program's file busy for a moment
+	// (ETXTBSY), and a replaced file is just as much a drift.
+	data, err := os.ReadFile(in.ExecPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.Write([]byte("tampered"))
-	f.Close()
+	tampered := in.ExecPath + ".new"
+	if err := os.WriteFile(tampered, append(data, "tampered"...), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tampered, in.ExecPath); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.startAs(context.Background(), "local.drift", appCaller); code(err) != "WORKLOAD_EXEC_DRIFT" {
 		t.Fatalf("delegated start after drift = %v", err)
 	}
