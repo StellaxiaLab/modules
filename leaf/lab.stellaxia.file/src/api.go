@@ -59,6 +59,10 @@ func writeStoreError(w http.ResponseWriter, err error) {
 		writeAPIError(w, http.StatusConflict, "TRANSFER_WRONG_STATE", err.Error())
 	case errors.Is(err, store.ErrPathDenied):
 		writeAPIError(w, http.StatusForbidden, "PATH_DENIED", err.Error())
+	case errors.Is(err, store.ErrRootReadOnly):
+		writeAPIError(w, http.StatusForbidden, "FILE_ROOT_READ_ONLY", err.Error())
+	case errors.Is(err, store.ErrRootForbidden):
+		writeAPIError(w, http.StatusForbidden, "FILE_ROOT_FORBIDDEN", err.Error())
 	case errors.Is(err, store.ErrRootMissing):
 		writeAPIError(w, http.StatusNotFound, "ROOT_NOT_FOUND", err.Error())
 	case errors.Is(err, store.ErrNotFound):
@@ -87,6 +91,31 @@ func requestedRoot(r *http.Request) string {
 		return name
 	}
 	return defaultRootName
+}
+
+// callerAccount is the account a call is made as: the principal the Gateway
+// or the Master relay asserts (they strip any X-Terra-* a caller sent). An
+// app or agent acting for a person arrives as "<account> via <app>" on the
+// remote path; the account is the part before " via ".
+func callerAccount(r *http.Request) string {
+	principal := strings.TrimSpace(r.Header.Get("X-Terra-Principal"))
+	if account, _, found := strings.Cut(principal, " via "); found {
+		return strings.TrimSpace(account)
+	}
+	return principal
+}
+
+// refuseRoot answers FILE_ROOT_FORBIDDEN or FILE_ROOT_READ_ONLY for an offered
+// root this caller may not use this way, and reports whether it did. Granted
+// roots pass, as they always have. The store refuses a write into a read-only
+// root on its own as well; checking here first answers before a transfer
+// record is made.
+func refuseRoot(w http.ResponseWriter, r *http.Request, manager *store.Manager, root string, write bool) bool {
+	if err := manager.Allowed(root, callerAccount(r), write); err != nil {
+		writeStoreError(w, err)
+		return true
+	}
+	return false
 }
 
 // boolQuery reads an optional boolean query parameter. Absent and empty both
@@ -132,14 +161,25 @@ const maxWriteLength = maxChunkSizeBytes
 func newOperationsHandler(manager *store.Manager, transfers *transfer.Manager) http.Handler {
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("GET "+apiPrefix+"/roots", func(w http.ResponseWriter, _ *http.Request) {
-		roots := manager.Roots()
+	mux.HandleFunc("GET "+apiPrefix+"/roots", func(w http.ResponseWriter, r *http.Request) {
+		// An offered root the caller's account may not use is not listed: it
+		// is not theirs to address.
+		account := callerAccount(r)
+		roots := []store.RootInfo{}
+		for _, root := range manager.Roots() {
+			if manager.Allowed(root.Name, account, false) == nil {
+				roots = append(roots, root)
+			}
+		}
 		// The path travels with the name because an operator asking which
 		// folders are shared is asking about directories on their own machine.
 		writeJSON(w, http.StatusOK, map[string]any{"roots": roots, "count": len(roots)})
 	})
 
 	mux.HandleFunc("GET "+apiPrefix+"/entries", func(w http.ResponseWriter, r *http.Request) {
+		if refuseRoot(w, r, manager, requestedRoot(r), false) {
+			return
+		}
 		entries, err := manager.List(requestedRoot(r), r.URL.Query().Get("path"))
 		if err != nil {
 			writeStoreError(w, err)
@@ -152,6 +192,9 @@ func newOperationsHandler(manager *store.Manager, transfers *transfer.Manager) h
 
 	mux.HandleFunc("GET "+apiPrefix+"/entries/stat", func(w http.ResponseWriter, r *http.Request) {
 		root, requested := requestedRoot(r), r.URL.Query().Get("path")
+		if refuseRoot(w, r, manager, root, false) {
+			return
+		}
 		entry, err := manager.Stat(root, requested)
 		if err != nil {
 			writeStoreError(w, err)
@@ -195,6 +238,9 @@ func newOperationsHandler(manager *store.Manager, transfers *transfer.Manager) h
 		if length > maxReadLength {
 			writeAPIError(w, http.StatusBadRequest, "FILE_INVALID_REQUEST",
 				"length may not exceed "+strconv.Itoa(maxReadLength)+" bytes")
+			return
+		}
+		if refuseRoot(w, r, manager, requestedRoot(r), false) {
 			return
 		}
 		chunk, err := manager.ReadChunk(requestedRoot(r), r.URL.Query().Get("path"), offset, int(length))
@@ -255,6 +301,9 @@ func newOperationsHandler(manager *store.Manager, transfers *transfer.Manager) h
 		if root == "" {
 			root = defaultRootName
 		}
+		if refuseRoot(w, r, manager, root, true) {
+			return
+		}
 		entry, err := manager.WriteAt(root, body.Path, body.Offset, data, strings.TrimSpace(body.SHA256), body.Exclusive)
 		if err != nil {
 			writeStoreError(w, err)
@@ -293,6 +342,9 @@ func newOperationsHandler(manager *store.Manager, transfers *transfer.Manager) h
 		if root == "" {
 			root = defaultRootName
 		}
+		if refuseRoot(w, r, manager, root, true) {
+			return
+		}
 		entry, err := manager.Truncate(root, body.Path, *body.Size)
 		if err != nil {
 			writeStoreError(w, err)
@@ -316,6 +368,9 @@ func newOperationsHandler(manager *store.Manager, transfers *transfer.Manager) h
 		root := strings.TrimSpace(body.Root)
 		if root == "" {
 			root = defaultRootName
+		}
+		if refuseRoot(w, r, manager, root, true) {
+			return
 		}
 		created, err := manager.Mkdir(root, body.Path, body.Parents)
 		if err != nil {
@@ -341,6 +396,9 @@ func newOperationsHandler(manager *store.Manager, transfers *transfer.Manager) h
 		if root == "" {
 			root = defaultRootName
 		}
+		if refuseRoot(w, r, manager, root, true) {
+			return
+		}
 		if err := manager.Rename(root, body.Path, body.To); err != nil {
 			writeStoreError(w, err)
 			return
@@ -355,6 +413,9 @@ func newOperationsHandler(manager *store.Manager, transfers *transfer.Manager) h
 			return
 		}
 		root, requested := requestedRoot(r), r.URL.Query().Get("path")
+		if refuseRoot(w, r, manager, root, true) {
+			return
+		}
 		if err := manager.Remove(root, requested, recursive); err != nil {
 			writeStoreError(w, err)
 			return
@@ -398,8 +459,12 @@ func newOperationsHandler(manager *store.Manager, transfers *transfer.Manager) h
 		if root == "" {
 			root = defaultRootName
 		}
+		direction := transfer.Direction(strings.TrimSpace(body.Direction))
+		if refuseRoot(w, r, manager, root, direction != transfer.Pull) {
+			return
+		}
 		record, err := transfers.Prepare(transfer.PrepareRequest{
-			Direction: transfer.Direction(strings.TrimSpace(body.Direction)),
+			Direction: direction,
 			Root:      root,
 			Path:      body.Path,
 			SizeBytes: body.SizeBytes,
@@ -511,6 +576,9 @@ func newOperationsHandler(manager *store.Manager, transfers *transfer.Manager) h
 		root := strings.TrimSpace(body.Root)
 		if root == "" {
 			root = defaultRootName
+		}
+		if refuseRoot(w, r, manager, root, false) {
+			return
 		}
 		record, err := transfers.Prepare(transfer.PrepareRequest{
 			Direction: transfer.Pull,
