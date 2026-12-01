@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/StellaxiaLab/terra-sdk/procguard"
+
 	"context"
 	"encoding/json"
 	"net/http"
@@ -38,7 +40,7 @@ func elevated() (bool, error)    { return true, nil }
 func newTestService(t *testing.T) *service {
 	t.Helper()
 	elevationCheck = notElevated
-	t.Cleanup(func() { elevationCheck = processElevated })
+	t.Cleanup(func() { elevationCheck = procguard.Elevated })
 	st, err := newStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -49,7 +51,9 @@ func newTestService(t *testing.T) *service {
 	}
 	s.backoff = 20 * time.Millisecond
 	// The runner's sockets and processes never decide an answer.
-	s.probe = func(context.Context, PortSpec) portAnswer { return portAnswer{Holders: []portHolder{}, ProcessKnown: true} }
+	s.probe = func(context.Context, PortSpec) portAnswer {
+		return portAnswer{Holders: []portHolder{}, ProcessKnown: true}
+	}
 	s.usage = newUsageSampler(func(int) (time.Duration, uint64, error) { return 0, 0, errUsageUnavailable })
 	t.Cleanup(func() {
 		for _, w := range s.list() {
@@ -438,7 +442,7 @@ func TestHTTPSurface(t *testing.T) {
 // The real probe must be answerable on this OS; its value depends on how the
 // test was launched, so only readability is asserted.
 func TestProcessElevatedIsReadable(t *testing.T) {
-	v, err := processElevated()
+	v, err := procguard.Elevated()
 	if err != nil {
 		t.Fatalf("elevation unreadable: %v", err)
 	}

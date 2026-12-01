@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/StellaxiaLab/terra-sdk/procguard"
+
 	"context"
 	"errors"
 	"fmt"
@@ -181,12 +183,12 @@ func (s *service) launch(id string, rs *runState, restarts int) (*launched, erro
 	cmd.Env = env
 	cmd.Stdin = nil
 	cmd.Stdout, cmd.Stderr = logw, logw
-	prepareCmd(cmd)
+	procguard.Prepare(cmd)
 	if err := cmd.Start(); err != nil {
 		logw.Close()
 		return nil, err
 	}
-	cont, cerr := contain(cmd)
+	cont, cerr := procguard.Contain(cmd, procguard.Limits{})
 	if cerr != nil {
 		// Without containment FR-H5 cannot hold; do not run uncontained.
 		_ = cmd.Process.Kill()
@@ -230,7 +232,7 @@ func (s *service) supervise(id string, rs *runState, cur *launched) {
 		code := exitCode(err, cur.cmd)
 		cur.log.Close()
 		if rs.cont != nil {
-			rs.cont.close()
+			rs.cont.Close()
 		}
 
 		s.mu.Lock()
@@ -355,7 +357,7 @@ func (s *service) stop(id string, timeout time.Duration) (*StopResult, error) {
 	s.mu.Unlock()
 	rs.wake()
 
-	graceful := cmd != nil && cont != nil && cont.interrupt(cmd)
+	graceful := cmd != nil && cont != nil && cont.Interrupt(cmd)
 	if graceful {
 		select {
 		case <-rs.loopDone:
@@ -368,7 +370,7 @@ func (s *service) stop(id string, timeout time.Duration) (*StopResult, error) {
 		rs.forced = true
 		s.mu.Unlock()
 		if cmd != nil && cont != nil {
-			cont.terminate(cmd)
+			cont.Terminate(cmd)
 		}
 		select {
 		case <-rs.loopDone:
