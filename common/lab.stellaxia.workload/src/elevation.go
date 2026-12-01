@@ -1,5 +1,7 @@
 package main
 
+import "github.com/StellaxiaLab/terra-sdk/procguard"
+
 // Q-14 / O8 (ADR D-27): a workload must never run with more authority than the
 // node's user. This module is launched by the Daemon and inherits its token, so
 // the module's own elevation IS the Daemon's. If it is elevated (a Windows
@@ -15,4 +17,4 @@ const elevatedMessage = "the Terra daemon runs elevated (Windows administrator /
 
 // elevationCheck reports whether this process holds more than a plain user's
 // authority. It is a variable so tests can drive both answers.
-var elevationCheck = processElevated
+var elevationCheck = procguard.Elevated

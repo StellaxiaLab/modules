@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/StellaxiaLab/terra-sdk/procguard"
+
 	"errors"
 	"os"
 	"os/exec"
@@ -49,7 +51,7 @@ type entry struct {
 
 type runState struct {
 	cmd         *exec.Cmd
-	cont        *containment
+	cont        *procguard.Containment
 	stopReq     bool
 	forced      bool
 	loopDone    chan struct{} // closed when the supervise loop ends
