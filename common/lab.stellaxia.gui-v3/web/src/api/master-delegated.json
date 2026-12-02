@@ -93,6 +93,13 @@
     "node.read"
    ]
   },
+  "terra.master.derra.jobs.post": {
+   "method": "POST",
+   "path": "/api/v1/derra/jobs",
+   "permissions": [
+    "derra.run"
+   ]
+  },
   "terra.master.derra.placements.post": {
    "method": "POST",
    "path": "/api/v1/derra/placements",
