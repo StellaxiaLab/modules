@@ -95,6 +95,18 @@
     "node.config"
    ]
   },
+  "terra.daemon.derra.permission-mode.post": {
+   "tier": "T3",
+   "impact": "node",
+   "inputs": [
+    "mode",
+    "delegated_actions",
+    "duration"
+   ],
+   "permissions": [
+    "node.config"
+   ]
+  },
   "terra.daemon.enrollment.code.post": {
    "tier": "T3",
    "impact": "trust",
