@@ -64,7 +64,8 @@
             "file.read",
             "file.write",
             "process.execute",
-            "module.manage"
+            "module.manage",
+            "derra.run"
           ]
         }
       ]

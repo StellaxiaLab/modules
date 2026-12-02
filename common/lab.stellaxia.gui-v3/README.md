@@ -88,7 +88,7 @@ Tree 가 노드에 지정하면 노드는 '동의'한 뒤 스스로 받아 설�
 | 제품 셸의 첫 화면 | 앱 주소를 그대로 연다(`…/api/v1/gui/apps/lab.stellaxia.gui-v3.web/files/ui/index.html`) — 로그인 화면이 Gateway 에 로그인 | B — 사용자 권한 전부 |
 | 목업 | 같은 주소 뒤 `?demo` | Terra 없이 |
 
-권한 — 앱이 요청하는 것은 `module.json` 의 `gui.apps[0].permissions`(node.read · node.control · node.config · file.* · process.execute · module.manage). 새 사용자 기본 권한에는 `node.config` · `module.manage` 가 없어서, 노드 설정 저장 · 모듈 설치 · 관리는 관리자가 그 권한을 줘야 된다.
+권한 — 앱이 요청하는 것은 `module.json` 의 `gui.apps[0].permissions`(node.read · node.control · node.config · file.* · process.execute · module.manage · derra.run). 새 사용자 기본 권한에는 `node.config` · `module.manage` 가 없어서, 노드 설정 저장 · 모듈 설치 · 관리는 관리자가 그 권한을 줘야 된다.
 
 > [!NOTE] 자리 표시 Scene
 > `scene/` 은 entrypoint 자리를 채우는 글 한 줄이다. GUI v3 의 화면은 Scene 이 아니라 웹 앱이다.

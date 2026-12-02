@@ -15,7 +15,7 @@ import MD from './master-delegated.json' with { type: 'json' };
 import { viaDoor, approvalOf, tierOf, humanWho } from './approval-door.js';
 
 /** 이 앱(lab.stellaxia.gui-v3.web)이 module.json 에 선언한 권한 — tests 가 module.json 과 같은지 본다 */
-export const APP_PERMS = ['session.identity', 'node.read', 'node.control', 'node.config', 'file.read', 'file.write', 'process.execute', 'module.manage'];
+export const APP_PERMS = ['session.identity', 'node.read', 'node.control', 'node.config', 'file.read', 'file.write', 'process.execute', 'module.manage', 'derra.run'];
 
 /** 앱 토큰에 닫힌 Daemon 위임 문(daemon_delegation.go) — 선언 적용 · 은퇴 잊기는 위임 호출자에게 닫혀 있다. 호출하지 않고 잠근다 */
 const DAEMON_CLOSED = {
