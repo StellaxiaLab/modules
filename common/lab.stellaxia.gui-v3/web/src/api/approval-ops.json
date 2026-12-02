@@ -107,6 +107,16 @@
     "node.config"
    ]
   },
+  "terra.daemon.derra.usage.by-usage-id.delete": {
+   "tier": "T3",
+   "impact": "node",
+   "inputs": [
+    "usage_id"
+   ],
+   "permissions": [
+    "node.control"
+   ]
+  },
   "terra.daemon.enrollment.code.post": {
    "tier": "T3",
    "impact": "trust",

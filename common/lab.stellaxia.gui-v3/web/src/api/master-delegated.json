@@ -93,6 +93,13 @@
     "node.read"
    ]
   },
+  "terra.master.derra.access-map.get": {
+   "method": "GET",
+   "path": "/api/v1/derra/access-map",
+   "permissions": [
+    "node.read"
+   ]
+  },
   "terra.master.derra.jobs.post": {
    "method": "POST",
    "path": "/api/v1/derra/jobs",
