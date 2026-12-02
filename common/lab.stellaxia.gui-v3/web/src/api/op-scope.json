@@ -237,6 +237,43 @@
    ],
    "risk": "read"
   },
+  "terra.daemon.derra.claims.by-claim-id.delete": {
+   "scopes": [
+    "local"
+   ],
+   "permissions": [
+    "node.read"
+   ],
+   "risk": "write"
+  },
+  "terra.daemon.derra.claims.by-claim-id.heartbeat.post": {
+   "scopes": [
+    "local"
+   ],
+   "permissions": [
+    "node.read"
+   ],
+   "risk": "write"
+  },
+  "terra.daemon.derra.claims.get": {
+   "scopes": [
+    "local",
+    "cluster"
+   ],
+   "permissions": [
+    "node.read"
+   ],
+   "risk": "read"
+  },
+  "terra.daemon.derra.claims.post": {
+   "scopes": [
+    "local"
+   ],
+   "permissions": [
+    "node.read"
+   ],
+   "risk": "write"
+  },
   "terra.daemon.derra.local.get": {
    "scopes": [
     "local"
@@ -313,6 +350,25 @@
    "risk": "dangerous"
   },
   "terra.daemon.derra.presence.get": {
+   "scopes": [
+    "local",
+    "cluster"
+   ],
+   "permissions": [
+    "node.read"
+   ],
+   "risk": "read"
+  },
+  "terra.daemon.derra.usage.by-usage-id.delete": {
+   "scopes": [
+    "local"
+   ],
+   "permissions": [
+    "node.control"
+   ],
+   "risk": "dangerous"
+  },
+  "terra.daemon.derra.usage.get": {
    "scopes": [
     "local",
     "cluster"
